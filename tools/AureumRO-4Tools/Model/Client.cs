@@ -412,6 +412,86 @@ namespace _4RTools.Model
             return normalized;
         }
 
+        private static volatile HashSet<string> customTownMaps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public static int BuiltInTownCount
+        {
+            get { return TownMaps.Count; }
+        }
+
+        public static bool IsValidCustomMapCode(string normalized)
+        {
+            if (string.IsNullOrEmpty(normalized) || normalized.Length < 2 || normalized.Length > 32)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < normalized.Length; i++)
+            {
+                char ch = normalized[i];
+                bool valid = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+                if (!valid)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public static List<string> NormalizeCustomTownMaps(IEnumerable<string> rawMaps)
+        {
+            List<string> result = new List<string>();
+            if (rawMaps == null)
+            {
+                return result;
+            }
+
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in rawMaps)
+            {
+                string normalized = NormalizeMapName(raw);
+                if (IsValidCustomMapCode(normalized) && seen.Add(normalized))
+                {
+                    result.Add(normalized);
+                }
+            }
+
+            result.Sort(StringComparer.OrdinalIgnoreCase);
+            return result;
+        }
+
+        public static List<string> ParseCustomTownMaps(string rawText)
+        {
+            if (string.IsNullOrWhiteSpace(rawText))
+            {
+                return new List<string>();
+            }
+
+            string[] parts = rawText.Split(new char[] { ',', ';', '\r', '\n', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            return NormalizeCustomTownMaps(parts);
+        }
+
+        public static void SetCustomTownMaps(IEnumerable<string> maps)
+        {
+            List<string> normalized = NormalizeCustomTownMaps(maps);
+            customTownMaps = new HashSet<string>(normalized, StringComparer.OrdinalIgnoreCase);
+        }
+
+        public static List<string> GetCustomTownMaps()
+        {
+            HashSet<string> snapshot = customTownMaps;
+            List<string> result = new List<string>(snapshot);
+            result.Sort(StringComparer.OrdinalIgnoreCase);
+            return result;
+        }
+
+        public static bool IsBuiltInTownMap(string mapName)
+        {
+            string normalized = NormalizeMapName(mapName);
+            return !string.IsNullOrEmpty(normalized) && TownMaps.Contains(normalized);
+        }
+
         public static bool IsTownMap(string mapName)
         {
             string normalized = NormalizeMapName(mapName);
@@ -420,7 +500,7 @@ namespace _4RTools.Model
                 return false;
             }
 
-            return TownMaps.Contains(normalized);
+            return TownMaps.Contains(normalized) || customTownMaps.Contains(normalized);
         }
 
         public static bool IsLikelyRagnarokMapName(string rawMap)
@@ -441,7 +521,7 @@ namespace _4RTools.Model
                 }
             }
 
-            if (KnownMapNames.Value.Contains(normalized))
+            if (KnownMapNames.Value.Contains(normalized) || customTownMaps.Contains(normalized))
             {
                 return true;
             }
@@ -1164,18 +1244,6 @@ namespace _4RTools.Model
             return added;
         }
 
-        public int CountActiveBuffs(byte[] rawBuffer, uint[] destination)
-        {
-            int count = ReadBuffStatusBuffer(rawBuffer, destination);
-            if (count <= 0)
-            {
-                return 0;
-            }
-
-            List<uint> activeStatuses = new List<uint>(32);
-            return ExtractActiveStatuses(destination, count, activeStatuses);
-        }
-
         public string BuildActiveStatusReport()
         {
             if (!HasMemorySupport || !IsProcessAlive())
@@ -1407,16 +1475,10 @@ namespace _4RTools.Model
 
         public Client GetClientByProcess(string procName)
         {
-            Client fallbackMatch = null;
             foreach (Client c in ClientListSingleton.GetAll())
             {
                 if (string.Equals(c.processName, procName, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (fallbackMatch == null)
-                    {
-                        fallbackMatch = c;
-                    }
-
                     uint hpBaseValue = ReadMemory(c.currentHPBaseAddress);
                     if (hpBaseValue > 0)
                     {
@@ -1425,8 +1487,7 @@ namespace _4RTools.Model
                 }
             }
 
-            // Allow selecting the client even on login/character-select screen (when HP == 0).
-            return fallbackMatch;
+            return null;
         }
 
         public static Client FromDTO(ClientDTO dto)
@@ -1446,7 +1507,7 @@ namespace _4RTools.Model
                 .FirstOrDefault();
         }
 
-        public static ServerAddressTestResult TestMemoryAddresses(string processName, string rawHpAddress, string rawNameAddress, string rawMapAddress = null)
+        public static ServerAddressTestResult TestMemoryAddresses(string processName, string rawHpAddress, string rawNameAddress)
         {
             ServerAddressTestResult result = new ServerAddressTestResult();
 
@@ -1469,8 +1530,6 @@ namespace _4RTools.Model
                 result.Message = LocalizationManager.T("test.invalid_name");
                 return result;
             }
-
-            int mapAddress = ClientDTO.TryParseOptionalHex(rawMapAddress);
 
             string cleanProcessName = processName.Trim();
             if (cleanProcessName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -1537,23 +1596,6 @@ namespace _4RTools.Model
                         result.CharacterName = length > 0 ? Encoding.Default.GetString(nameBytes, 0, length).Trim() : string.Empty;
                     }
 
-                    if (mapAddress != 0)
-                    {
-                        byte[] mapBytes = new byte[40];
-                        if (reader.ReadProcessMemory((IntPtr)mapAddress, mapBytes, mapBytes.Length, out bytesRead) && bytesRead > 0)
-                        {
-                            int length = 0;
-                            while (length < bytesRead && mapBytes[length] != 0)
-                            {
-                                length++;
-                            }
-
-                            string rawMap = length > 0 ? Encoding.Default.GetString(mapBytes, 0, length).Trim() : string.Empty;
-                            result.CurrentMap = NormalizeMapName(rawMap);
-                            result.IsInTown = IsTownMap(result.CurrentMap);
-                        }
-                    }
-
                     byte[] statusRaw = new byte[Constants.STATUS_BUFFER_BYTE_SIZE];
                     if (reader.ReadProcessMemory((IntPtr)(hpAddress + DEFAULT_STATUS_BUFFER_OFFSET), statusRaw, statusRaw.Length, out bytesRead)
                         && bytesRead >= sizeof(uint))
@@ -1595,10 +1637,6 @@ namespace _4RTools.Model
                     result.CurrentSp,
                     result.MaxSp,
                     result.ActiveBuffCount);
-                if (!string.IsNullOrWhiteSpace(result.CurrentMap))
-                {
-                    result.Message += Environment.NewLine + "Map: " + result.CurrentMap + (result.IsInTown ? " (Town)" : " (Field)");
-                }
             }
             else
             {
@@ -1654,8 +1692,6 @@ namespace _4RTools.Model
         public uint CurrentSp { get; set; }
         public uint MaxSp { get; set; }
         public string CharacterName { get; set; } = string.Empty;
-        public string CurrentMap { get; set; } = string.Empty;
-        public bool IsInTown { get; set; }
         public int ActiveBuffCount { get; set; }
     }
 }

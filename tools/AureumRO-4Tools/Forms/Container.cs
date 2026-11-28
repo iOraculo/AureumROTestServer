@@ -16,8 +16,6 @@ namespace _4RTools.Forms
         private readonly Timer clientMonitorTimer;
         private readonly Timer vitalsTimer;
         private readonly byte[] vitalsBuffer = new byte[Constants.HP_SP_BLOCK_BYTE_SIZE];
-        private readonly byte[] statusRawBuffer = new byte[Constants.STATUS_BUFFER_BYTE_SIZE];
-        private readonly uint[] statusCodeBuffer = new uint[Constants.MAX_BUFF_LIST_INDEX_SIZE];
         private readonly Dictionary<string, Form> sectionForms = new Dictionary<string, Form>(StringComparer.Ordinal);
         private readonly Dictionary<string, SidebarNavButton> navButtons = new Dictionary<string, SidebarNavButton>(StringComparer.Ordinal);
         private readonly List<Font> ownedFonts = new List<Font>();
@@ -45,6 +43,8 @@ namespace _4RTools.Forms
         public event Action<bool> DarkModeChangedByUser;
         public event Action<string> LanguageChangedByUser;
         public event Action<bool> UseBuffsInTownChangedByUser;
+        public event Action<List<string>> CustomTownMapsChangedByUser;
+        public event Action<bool> AutoSwitchByCharacterChangedByUser;
         public event Action<string> VoteNotificationRequested;
 
         // Modern layout shell controls
@@ -54,7 +54,6 @@ namespace _4RTools.Forms
         private Bitmap brandLogoOnBitmap;
         private Label lblBrandTitle;
         private Label lblBrandVersion;
-        private Label lblTestServerBadge;
         private Panel panelSidebar;
         private ModernCardPanel cardQuickStatus;
         private StatusDot sessionStatusDot;
@@ -80,6 +79,7 @@ namespace _4RTools.Forms
         private string activeSectionKey = "spammer";
         private string currentProfile;
         private string lastDetectedCharacter = string.Empty;
+        private string lastDetectedMap = string.Empty;
         private bool lastPausedForTown;
         private bool isAutomationOn;
         private bool isApplyingSettings;
@@ -220,10 +220,41 @@ namespace _4RTools.Forms
                         this.cbUseBuffsInTown.Checked = !allowInTown;
                     }
                     UpdateSessionSummaryUi();
+                    UpdateMiniHudStatus();
                 }
                 finally
                 {
                     this.isApplyingSettings = false;
+                }
+            }
+        }
+
+        public void ApplyExternalCustomTownMaps(List<string> maps)
+        {
+            using (SessionContext.Enter(this.session))
+            {
+                List<string> normalized = Client.NormalizeCustomTownMaps(maps);
+                if (this.appSettings != null)
+                {
+                    this.appSettings.CustomTownMaps = normalized;
+                }
+                Client.SetCustomTownMaps(normalized);
+                UpdateSessionSummaryUi();
+                UpdateMiniHudStatus();
+            }
+        }
+
+        public void ApplyExternalAutoSwitchByCharacter(bool enabled)
+        {
+            using (SessionContext.Enter(this.session))
+            {
+                if (this.appSettings != null)
+                {
+                    this.appSettings.AutoSwitchProfileByCharacter = enabled;
+                }
+                if (this.profileForm != null && !this.profileForm.IsDisposed)
+                {
+                    this.profileForm.RefreshCharacterBindingUi();
                 }
             }
         }
@@ -342,21 +373,6 @@ namespace _4RTools.Forms
                 this.lblProcessName.Font = uiBoldFont;
                 this.lblProcessName.Location = new Point(222, 7);
 
-                this.lblTestServerBadge = new Label
-                {
-                    AutoSize = false,
-                    BackColor = Color.FromArgb(236, 200, 97),
-                    ForeColor = Color.FromArgb(18, 12, 3),
-                    Font = TrackFont("Segoe UI", 6.75F, FontStyle.Bold),
-                    Location = new Point(358, 6),
-                    Name = "lblTestServerBadge",
-                    Size = new Size(90, 16),
-                    Text = "MODO TESTE",
-                    TextAlign = ContentAlignment.MiddleCenter,
-                    Visible = false,
-                    Tag = ThemeManager.PRESERVE_COLORS_TAG
-                };
-
                 this.processCB.DropDownStyle = ComboBoxStyle.DropDownList;
                 this.processCB.Font = uiRegularFont;
                 this.processCB.Location = new Point(222, 27);
@@ -407,7 +423,6 @@ namespace _4RTools.Forms
                 this.panelTopBar.Controls.Add(this.cbLanguage);
                 this.panelTopBar.Controls.Add(CreateDivider(new Point(207, 10), new Size(1, 44)));
                 this.panelTopBar.Controls.Add(this.lblProcessName);
-                this.panelTopBar.Controls.Add(this.lblTestServerBadge);
                 this.panelTopBar.Controls.Add(this.processCB);
                 this.panelTopBar.Controls.Add(this.btnRefresh);
                 this.panelTopBar.Controls.Add(this.labelProfile);
@@ -870,20 +885,11 @@ namespace _4RTools.Forms
                     this.lblSessionProfile.Text = LocalizationManager.T("sidebar.profile_prefix", profName);
                 }
 
-                if (this.lblTestServerBadge != null)
-                {
-                    this.lblTestServerBadge.Visible = hasClient && ClientUpdaterForm.IsBuiltInTestServerName(activeClient.processName);
-                }
-
                 if (this.lblSessionClient != null)
                 {
                     if (hasClient)
                     {
-                        string currentMap = activeClient.ReadCurrentMap();
-                        string clientLabel = string.IsNullOrWhiteSpace(currentMap)
-                            ? activeClient.processName
-                            : string.Format("{0} ({1})", activeClient.processName, currentMap);
-                        this.lblSessionClient.Text = LocalizationManager.T("sidebar.client_connected", clientLabel);
+                        this.lblSessionClient.Text = LocalizationManager.T("sidebar.client_connected", activeClient.processName);
                     }
                     else
                     {
@@ -912,6 +918,7 @@ namespace _4RTools.Forms
                     this.toggleForm.SetMiniHudChecked(this.appSettings.ShowMiniHud);
                 }
                 Client.AllowBuffsInTown = this.appSettings.UseBuffsInTown;
+                Client.SetCustomTownMaps(this.appSettings.CustomTownMaps);
                 ApplyLanguageToUi();
                 ThemeManager.ApplyTheme(this, this.appSettings.DarkMode);
                 if (this.aureumHubForm != null && !this.aureumHubForm.IsDisposed)
@@ -932,6 +939,7 @@ namespace _4RTools.Forms
             CenterPauseInTownCheckbox();
             UpdateSectionHeader();
             UpdateSessionSummaryUi();
+            UpdateMiniHudStatus();
             PositionCharacterNameLabel();
             if (this.lbPowered != null)
             {
@@ -1097,7 +1105,7 @@ namespace _4RTools.Forms
             this.appSettings.UseBuffsInTown = !this.cbUseBuffsInTown.Checked;
             Client.AllowBuffsInTown = this.appSettings.UseBuffsInTown;
             UpdateSessionSummaryUi();
-            SyncMiniHudState(this.session.Client);
+            UpdateMiniHudStatus();
             AppSettings.Save(this.appSettings);
             Action<bool> townChanged = this.UseBuffsInTownChangedByUser;
             if (townChanged != null)
@@ -1118,21 +1126,19 @@ namespace _4RTools.Forms
             AppSettings.Save(this.appSettings);
         }
 
-        private void SyncMiniHudState(Client client)
+        private void UpdateMiniHudStatus()
         {
             if (this.miniHud == null || this.miniHud.IsDisposed)
             {
                 return;
             }
 
-            bool hasLiveClient = client != null && client.HasMemorySupport && client.IsProcessAlive();
-            string currentMap = hasLiveClient ? client.ReadCurrentMap() : string.Empty;
-            int activeBuffs = hasLiveClient ? client.CountActiveBuffs(this.statusRawBuffer, this.statusCodeBuffer) : 0;
-            bool isTownPaused = hasLiveClient && client.ShouldPauseForTown();
-            bool isUnfocused = hasLiveClient && client.ShouldPauseForFocus();
-
-            this.miniHud.UpdateStatus(this.isAutomationOn, this.session.IsChatting, isTownPaused, isUnfocused);
-            this.miniHud.UpdateTelemetry(currentMap, activeBuffs);
+            Client activeClient = ClientSingleton.GetClient();
+            bool pausedForTown = this.isAutomationOn
+                && activeClient != null
+                && activeClient.IsProcessAlive()
+                && activeClient.ShouldPauseForTown();
+            this.miniHud.UpdateStatus(this.isAutomationOn, this.session.IsChatting, pausedForTown);
         }
 
         private void SetMiniHudVisible(bool visible)
@@ -1148,15 +1154,14 @@ namespace _4RTools.Forms
                 }
 
                 this.miniHud.ApplyHudTheme(this.appSettings.DarkMode);
-                Client activeClient = this.session.Client;
+                UpdateMiniHudStatus();
                 this.miniHud.UpdateIdentity(this.currentProfile ?? ProfileSingleton.GetCurrent().Name, this.characterName.Text);
-                SyncMiniHudState(activeClient);
                 if (!this.miniHud.Visible)
                 {
                     this.miniHud.Show();
                 }
 
-                UpdateVitalsDisplay(activeClient);
+                UpdateVitalsDisplay(ClientSingleton.GetClient());
             }
             else if (this.miniHud != null && !this.miniHud.IsDisposed && this.miniHud.Visible)
             {
@@ -1200,7 +1205,7 @@ namespace _4RTools.Forms
             MethodInvoker updateUi = delegate
             {
                 UpdateSessionSummaryUi();
-                SyncMiniHudState(this.session.Client);
+                UpdateMiniHudStatus();
             };
 
             if (this.InvokeRequired)
@@ -1210,6 +1215,36 @@ namespace _4RTools.Forms
             else
             {
                 updateUi();
+            }
+        }
+
+        public List<string> GetCustomTownMaps()
+        {
+            if (this.appSettings != null && this.appSettings.CustomTownMaps != null)
+            {
+                return Client.NormalizeCustomTownMaps(this.appSettings.CustomTownMaps);
+            }
+
+            return Client.GetCustomTownMaps();
+        }
+
+        public void SetCustomTownMaps(IEnumerable<string> maps)
+        {
+            List<string> normalized = Client.NormalizeCustomTownMaps(maps);
+            if (this.appSettings != null)
+            {
+                this.appSettings.CustomTownMaps = normalized;
+                AppSettings.Save(this.appSettings);
+            }
+
+            Client.SetCustomTownMaps(normalized);
+            UpdateSessionSummaryUi();
+            UpdateMiniHudStatus();
+
+            Action<List<string>> changed = this.CustomTownMapsChangedByUser;
+            if (changed != null)
+            {
+                changed(new List<string>(normalized));
             }
         }
 
@@ -1227,6 +1262,11 @@ namespace _4RTools.Forms
 
             this.appSettings.AutoSwitchProfileByCharacter = enabled;
             AppSettings.Save(this.appSettings);
+            Action<bool> changed = this.AutoSwitchByCharacterChangedByUser;
+            if (changed != null)
+            {
+                changed(enabled);
+            }
         }
 
         public void TryAutoSwitchProfileForCharacter(string charName)
@@ -1277,8 +1317,15 @@ namespace _4RTools.Forms
                     if (this.miniHud != null && !this.miniHud.IsDisposed)
                     {
                         this.miniHud.ClearVitals();
+                        this.miniHud.UpdateStatus(false, false, false);
                     }
                     this.lastDetectedCharacter = string.Empty;
+                    this.lastDetectedMap = string.Empty;
+                    this.lastPausedForTown = false;
+                    if (this.aureumHubForm != null && !this.aureumHubForm.IsDisposed)
+                    {
+                        this.aureumHubForm.UpdateLiveCurrentMap(string.Empty);
+                    }
                     UpdateSessionSummaryUi();
                     return;
                 }
@@ -1290,15 +1337,25 @@ namespace _4RTools.Forms
                 }
 
                 UpdateVitalsDisplay(client);
-                SyncMiniHudState(client);
 
                 if (client.HasMemorySupport)
                 {
+                    string liveMap = Client.NormalizeMapName(client.ReadCurrentMap());
+                    if (!string.Equals(liveMap, this.lastDetectedMap, StringComparison.OrdinalIgnoreCase))
+                    {
+                        this.lastDetectedMap = liveMap;
+                        if (this.aureumHubForm != null && !this.aureumHubForm.IsDisposed)
+                        {
+                            this.aureumHubForm.UpdateLiveCurrentMap(liveMap);
+                        }
+                    }
+
                     bool pausedForTownNow = this.isAutomationOn && client.ShouldPauseForTown();
                     if (pausedForTownNow != this.lastPausedForTown)
                     {
                         this.lastPausedForTown = pausedForTownNow;
                         UpdateSessionSummaryUi();
+                        UpdateMiniHudStatus();
                     }
 
                     string detected = client.ReadCharacterName();
@@ -1490,10 +1547,7 @@ namespace _4RTools.Forms
                 {
                     try
                     {
-                        bool hasWindow = !string.IsNullOrEmpty(p.MainWindowTitle)
-                            || p.MainWindowHandle != IntPtr.Zero
-                            || ClientUpdaterForm.IsBuiltInTestServerName(p.ProcessName);
-                        if (hasWindow && ClientListSingleton.ExistsByProcessName(p.ProcessName))
+                        if (!string.IsNullOrEmpty(p.MainWindowTitle) && ClientListSingleton.ExistsByProcessName(p.ProcessName))
                         {
                             this.processCB.Items.Add(string.Format("{0}.exe - {1}", p.ProcessName, p.Id));
                         }
@@ -1751,13 +1805,26 @@ namespace _4RTools.Forms
                         UpdateCharacterNameLabel(true);
                         UpdateVitalsDisplay(activeClient);
                         UpdateSessionSummaryUi();
+                        UpdateMiniHudStatus();
                         if (activeClient != null && activeClient.IsProcessAlive())
                         {
                             this.vitalsTimer.Start();
+                            if (activeClient.HasMemorySupport && this.aureumHubForm != null && !this.aureumHubForm.IsDisposed)
+                            {
+                                string initialMap = Client.NormalizeMapName(activeClient.ReadCurrentMap());
+                                this.lastDetectedMap = initialMap;
+                                this.aureumHubForm.UpdateLiveCurrentMap(initialMap);
+                            }
                         }
                         else
                         {
                             this.vitalsTimer.Stop();
+                            this.lastDetectedMap = string.Empty;
+                            this.lastPausedForTown = false;
+                            if (this.aureumHubForm != null && !this.aureumHubForm.IsDisposed)
+                            {
+                                this.aureumHubForm.UpdateLiveCurrentMap(string.Empty);
+                            }
                         }
                         break;
                     case MessageCode.PROFILE_CHANGED:
@@ -1775,12 +1842,13 @@ namespace _4RTools.Forms
                     case MessageCode.TURN_OFF:
                         this.isAutomationOn = false;
                         this.session.IsAutomationOn = false;
+                        this.lastPausedForTown = false;
                         ActionPriorityCoordinator.SetYggEmergencyActive(false);
                         this.clientMonitorTimer.Stop();
                         this.profileCB.Enabled = true;
                         this.processCB.Enabled = true;
                         UpdateSessionSummaryUi();
-                        SyncMiniHudState(ClientSingleton.GetClient());
+                        UpdateMiniHudStatus();
                         break;
                     case MessageCode.TURN_ON:
                         this.isAutomationOn = true;
@@ -1791,7 +1859,7 @@ namespace _4RTools.Forms
                         UpdateSessionSummaryUi();
                         this.clientMonitorTimer.Start();
                         this.vitalsTimer.Start();
-                        SyncMiniHudState(ClientSingleton.GetClient());
+                        UpdateMiniHudStatus();
                         break;
                     case MessageCode.CLIENT_DISCONNECTED:
                         UpdateSessionSummaryUi();
